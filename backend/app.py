@@ -598,6 +598,7 @@
 
 
 # ram app.py
+# ram app.py
 # backend/app.py
 from flask import Flask, request, jsonify
 from flask_cors import CORS
@@ -838,11 +839,6 @@ def recommendations():
 #updated
 @app.route("/song_from_emotion", methods=["POST"])
 def song_from_emotion():
-    """
-    Webcam flow:
-    - Frontend (face-api.js) sends detected emotion string
-    - Backend maps emotion -> Spotify songs (no ML model here)
-    """
     try:
         data = request.get_json()
         if not data or "emotion" not in data:
@@ -852,7 +848,6 @@ def song_from_emotion():
         sp = get_spotify_client()
         genre = emotion_to_genre.get(emotion.lower(), "pop")
 
-        # Fetch songs directly by genre
         results = sp.search(q=f"{genre} mood", type="track", limit=10)
         songs = [
             {
@@ -860,7 +855,7 @@ def song_from_emotion():
                 "artist": item["artists"][0]["name"],
                 "spotify_url": item["external_urls"]["spotify"],
                 "spotify_uri": item["uri"],
-                "preview_url": item.get("preview_url"),
+                "preview_url": item.get("preview_url")
             }
             for item in results["tracks"]["items"]
         ]
