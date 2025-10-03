@@ -1326,13 +1326,16 @@
 
 //updated webcam capture
 // src/components/WebcamCapture.js
-// src/components/WebcamCapture.js
 import React, { useRef, useState, useEffect } from "react";
 import Webcam from "react-webcam";
 import * as faceapi from "face-api.js";
 
+// default noop so missing prop won't crash
 const noop = () => {};
 
+/* --------------------------
+   WebcamCapture (live face-api detection -> backend mapping)
+   -------------------------- */
 const WebcamCapture = ({ onCaptureDataUrl = noop, enabled = true }) => {
   const webcamRef = useRef(null);
   const canvasRef = useRef(null);
@@ -1341,17 +1344,33 @@ const WebcamCapture = ({ onCaptureDataUrl = noop, enabled = true }) => {
   const [isCapturing, setIsCapturing] = useState(false);
   const [modelsLoaded, setModelsLoaded] = useState(false);
   const [emotion, setEmotion] = useState("");
-  const [devices, setDevices] = useState([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState(null);
 
-  // Track stability
-  const emotionStartRef = useRef(null);
-  const triggeredRef = useRef(false);
+  // ✅ send detected emotion to backend for mapping
+  const handleDetectedEmotion = async (topEmotion) => {
+  try {
+    const response = await fetch("http://127.0.0.1:5000/song_from_emotion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ emotion: topEmotion }),
+    });
+    const data = await response.json();
+    console.log("Songs received (webcam flow):", data.songs);
+
+    if (data.songs && data.songs.length > 0) {
+      const firstSong = data.songs[0]; // or send whole array
+      if (onCaptureDataUrl) {
+        onCaptureDataUrl(null, topEmotion, firstSong);
+      }
+    }
+  } catch (err) {
+    console.error("Error fetching song:", err);
+  }
+};
+
 
   // Load models
   useEffect(() => {
-    let mounted = true;
-    const load = async () => {
+    const loadModels = async () => {
       try {
         const MODEL_URL = process.env.PUBLIC_URL + "/models";
         await Promise.all([
@@ -1359,73 +1378,105 @@ const WebcamCapture = ({ onCaptureDataUrl = noop, enabled = true }) => {
           faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
           faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL),
         ]);
-        if (mounted) setModelsLoaded(true);
+        setModelsLoaded(true);
       } catch (err) {
         console.error("Error loading face-api models:", err);
       }
     };
-    load();
-    return () => {
-      mounted = false;
-    };
+    loadModels();
   }, []);
 
-  // Detect devices
-  useEffect(() => {
-    const getDevices = async () => {
-      try {
-        const allDevices = await navigator.mediaDevices.enumerateDevices();
-        const videoDevices = allDevices.filter((d) => d.kind === "videoinput");
-        setDevices(videoDevices);
-        const pcCam = videoDevices.find(
-          (d) => !d.label.toLowerCase().includes("mobile")
-        );
-        setSelectedDeviceId(pcCam ? pcCam.deviceId : videoDevices[0]?.deviceId);
-      } catch (err) {
-        console.error("Error enumerating devices:", err);
-      }
-    };
-    getDevices();
-  }, []);
+  // Detection loop
+  // useEffect(() => {
+  //   if (!modelsLoaded) return;
 
-  // Real-time detection loop with stability check
-  // Real-time detection loop with 15s stability check
+  //   const detectLoop = async () => {
+  //     if (
+  //       !webcamRef.current ||
+  //       !webcamRef.current.video ||
+  //       webcamRef.current.video.readyState !== 4 ||
+  //       !canvasRef.current
+  //     )
+  //       return;
+
+  //     const video = webcamRef.current.video;
+  //     const canvas = canvasRef.current;
+  //     canvas.width = video.videoWidth;
+  //     canvas.height = video.videoHeight;
+  //     canvas.style.width = `${video.clientWidth}px`;
+  //     canvas.style.height = `${video.clientHeight}px`;
+
+  //     try {
+  //       const detections = await faceapi
+  //         .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions())
+  //         .withFaceLandmarks()
+  //         .withFaceExpressions();
+
+  //       const ctx = canvas.getContext("2d");
+  //       ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  //       if (detections.length > 0) {
+  //         const resized = faceapi.resizeResults(detections, {
+  //           width: video.videoWidth,
+  //           height: video.videoHeight,
+  //         });
+
+  //         faceapi.draw.drawDetections(canvas, resized);
+  //         faceapi.draw.drawFaceExpressions(canvas, resized);
+
+  //         const exprs = detections[0].expressions;
+  //         const sorted = Object.entries(exprs).sort((a, b) => b[1] - a[1]);
+  //         const [topEmotion, topConfidence] = sorted[0];
+
+  //         if (topConfidence > 0.7 && topEmotion !== emotion) {
+  //           setEmotion(topEmotion);
+  //           handleDetectedEmotion(topEmotion);
+  //         }
+  //       } else {
+  //         setEmotion("");
+  //       }
+  //     } catch (err) {
+  //       console.error("Detection error:", err);
+  //     }
+  //   };
+
+  //   intervalRef.current = setInterval(detectLoop, 1000);
+  //   return () => clearInterval(intervalRef.current);
+  // }, [modelsLoaded, emotion]);
+
+//Updated Detection loop
+// Run face-api sampling for 10s, then send final emotion once
 useEffect(() => {
   if (!modelsLoaded) return;
 
-  let stableEmotion = null;
-  let stableStart = null;
+  let samplingInterval = null;
+  let samplingTimeout = null;
+  const emotionScores = {};
 
-  const detectLoop = async () => {
+  const sample = async () => {
     if (
       !webcamRef.current ||
       !webcamRef.current.video ||
       webcamRef.current.video.readyState !== 4 ||
       !canvasRef.current
-    ) {
-      requestAnimationFrame(detectLoop);
+    )
       return;
-    }
-
-    const video = webcamRef.current.video;
-    const canvas = canvasRef.current;
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
 
     try {
+      const video = webcamRef.current.video;
       const detections = await faceapi
         .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions())
+        .withFaceLandmarks()
         .withFaceExpressions();
+
+      const canvas = canvasRef.current;
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
 
       const ctx = canvas.getContext("2d");
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       if (detections.length > 0) {
-        const exprs = detections[0].expressions;
-        const sorted = Object.entries(exprs).sort((a, b) => b[1] - a[1]);
-        const [topEmotion, topConfidence] = sorted[0];
-
-        // Draw detection
         const resized = faceapi.resizeResults(detections, {
           width: video.videoWidth,
           height: video.videoHeight,
@@ -1433,180 +1484,159 @@ useEffect(() => {
         faceapi.draw.drawDetections(canvas, resized);
         faceapi.draw.drawFaceExpressions(canvas, resized);
 
-        if (topConfidence > 0.7) {
-          if (stableEmotion !== topEmotion) {
-            // Emotion changed → reset timer
-            stableEmotion = topEmotion;
-            stableStart = Date.now();
-            setEmotion(topEmotion);
-          } else {
-            // Same emotion → check duration
-            const elapsed = (Date.now() - stableStart) / 1000;
-            if (elapsed >= 15) {
-              console.log("Stable emotion for 15s:", topEmotion);
+        const exprs = detections[0].expressions;
+        const [topEmotion, topConfidence] = Object.entries(exprs).sort(
+          (a, b) => b[1] - a[1]
+        )[0];
 
-              // Send to backend once after 15s
-              fetch("http://127.0.0.1:5000/song_from_emotion", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ emotion: topEmotion }),
-              })
-                .then((res) => res.json())
-                .then((data) => {
-                  console.log("Songs received:", data.songs);
-                  if (onCaptureDataUrl) {
-                    onCaptureDataUrl(null, topEmotion, data.songs);
-                  }
-                })
-                .catch((err) =>
-                  console.error("Error fetching songs from emotion:", err)
-                );
-
-              // Reset so it doesn’t trigger again immediately
-              stableStart = Date.now();
-            }
-          }
-        }
+        setEmotion(topEmotion); // update live UI
+        if (!emotionScores[topEmotion]) emotionScores[topEmotion] = 0;
+        emotionScores[topEmotion] += topConfidence;
       } else {
         setEmotion("");
-        stableEmotion = null;
-        stableStart = null;
       }
     } catch (err) {
-      console.error("Detection error:", err);
+      console.error("Sampling error:", err);
     }
-
-    requestAnimationFrame(detectLoop);
   };
 
-  detectLoop();
-}, [modelsLoaded, onCaptureDataUrl]);
+  // start sampling every 500ms
+  samplingInterval = setInterval(sample, 500);
+  sample();
 
-  // Capture just for preview
-  const capture = async () => {
-    if (!webcamRef.current) return;
-    setIsCapturing(true);
+  // after 10s → pick dominant emotion & call backend once
+  samplingTimeout = setTimeout(async () => {
+    clearInterval(samplingInterval);
+    const entries = Object.entries(emotionScores);
+    if (entries.length === 0) {
+      console.log("No emotion detected in 10s window.");
+      return;
+    }
+    const [finalEmotion] = entries.sort((a, b) => b[1] - a[1])[0];
+    console.log("Final dominant emotion:", finalEmotion);
 
     try {
-      const video = webcamRef.current.video;
-      const overlayCanvas = canvasRef.current;
-
-      const exportCanvas = document.createElement("canvas");
-      exportCanvas.width = video.videoWidth;
-      exportCanvas.height = video.videoHeight;
-      const ctx = exportCanvas.getContext("2d");
-
-      ctx.drawImage(video, 0, 0, exportCanvas.width, exportCanvas.height);
-
-      if (overlayCanvas) {
-        ctx.drawImage(
-          overlayCanvas,
-          0,
-          0,
-          exportCanvas.width,
-          exportCanvas.height
-        );
+      const response = await fetch("http://127.0.0.1:5000/song_from_emotion", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emotion: finalEmotion }),
+      });
+      const data = await response.json();
+      console.log("Songs received after 10s:", data.songs);
+      if (onCaptureDataUrl) {
+        onCaptureDataUrl(null, finalEmotion, data.songs || []);
       }
-
-      const dataUrl = exportCanvas.toDataURL("image/jpeg");
-      onCaptureDataUrl(dataUrl, emotion);
     } catch (err) {
-      console.error("Capture error:", err);
-    } finally {
-      setIsCapturing(false);
+      console.error("Error fetching songs:", err);
     }
+  }, 10000);
+
+  return () => {
+    clearInterval(samplingInterval);
+    clearTimeout(samplingTimeout);
   };
+}, [modelsLoaded]);
+
+
+  // Capture screenshot with overlay
+//   const capture = async () => {
+//     if (!webcamRef.current) return;
+//     setIsCapturing(true);
+
+//     try {
+//       const video = webcamRef.current.video;
+//       const overlayCanvas = canvasRef.current;
+
+//       const exportCanvas = document.createElement("canvas");
+//       exportCanvas.width = video.videoWidth;
+//       exportCanvas.height = video.videoHeight;
+//       const ctx = exportCanvas.getContext("2d");
+
+//       ctx.drawImage(video, 0, 0, exportCanvas.width, exportCanvas.height);
+//       if (overlayCanvas) {
+//         ctx.drawImage(overlayCanvas, 0, 0, exportCanvas.width, exportCanvas.height);
+//       }
+
+//       const dataUrl = exportCanvas.toDataURL("image/jpeg");
+//       //onCaptureDataUrl(dataUrl, emotion);
+//       // ✅ Always use the latest detected emotion (from realtime loop)
+// if (emotion) {
+//   await handleDetectedEmotion(emotion);   // send to backend for songs
+// }
+// onCaptureDataUrl(dataUrl, emotion);
+
+//     } catch (err) {
+//       console.error("Capture error:", err);
+//     } finally {
+//       setIsCapturing(false);
+//     }
+//   };
+
+const capture = async () => {
+  if (!webcamRef.current) return;
+  setIsCapturing(true);
+
+  try {
+    const video = webcamRef.current.video;
+    const overlayCanvas = canvasRef.current;
+
+    const exportCanvas = document.createElement("canvas");
+    exportCanvas.width = video.videoWidth;
+    exportCanvas.height = video.videoHeight;
+    const ctx = exportCanvas.getContext("2d");
+
+    ctx.drawImage(video, 0, 0, exportCanvas.width, exportCanvas.height);
+
+    if (overlayCanvas) {
+      ctx.drawImage(overlayCanvas, 0, 0, exportCanvas.width, exportCanvas.height);
+    }
+
+    const dataUrl = exportCanvas.toDataURL("image/jpeg");
+
+    // ✅ Directly use face-api emotion
+    if (emotion) {
+      fetch("http://127.0.0.1:5000/song_from_emotion", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emotion }),
+      })
+        .then(res => res.json())
+        .then(data => {
+          console.log("Songs based on webcam emotion:", data);
+          // bubble up if parent wants songs
+          if (onCaptureDataUrl) {
+            onCaptureDataUrl(dataUrl, emotion, data.songs);
+          }
+        })
+        .catch(err => console.error("Error fetching songs:", err));
+    } else {
+      onCaptureDataUrl(dataUrl, null);
+    }
+  } catch (err) {
+    console.error("Capture error:", err);
+  } finally {
+    setIsCapturing(false);
+  }
+};
+
 
   if (!enabled) return null;
-
-
-  // --- Styling ---
-  const webcamStyle = {
-    borderRadius: "20px",
-    boxShadow: "0 8px 32px rgba(0, 0, 0, 0.3)",
-    border: "2px solid rgba(102, 126, 234, 0.3)",
-    transition: "all 0.3s ease",
-    filter: isCapturing ? "brightness(1.2)" : "brightness(1)",
-  };
-
-  const containerStyle = {
-    textAlign: "center",
-    marginBottom: "32px",
-    padding: "24px",
-    background: "rgba(255, 255, 255, 0.05)",
-    backdropFilter: "blur(20px)",
-    WebkitBackdropFilter: "blur(20px)",
-    borderRadius: "24px",
-    border: "1px solid rgba(255, 255, 255, 0.1)",
-    maxWidth: "600px",
-    margin: "0 auto 32px auto",
-  };
-
-  const buttonStyle = {
-    padding: "14px 28px",
-    borderRadius: "50px",
-    border: "none",
-    background: "linear-gradient(135deg, #667eea 0%, #764ba2 100%)",
-    color: "#ffffff",
-    cursor: "pointer",
-    fontWeight: "600",
-    fontSize: "1rem",
-    marginTop: "16px",
-    transition: "all 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
-    boxShadow: "0 8px 20px rgba(102, 126, 234, 0.4)",
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "8px",
-    position: "relative",
-    overflow: "hidden",
-  };
 
   return (
     <div style={containerStyle}>
       <div style={{ marginBottom: "16px" }}>
-        <h3
-          style={{
-            color: "#f8fafc",
-            marginBottom: "8px",
-            fontSize: "1.25rem",
-            fontWeight: "600",
-          }}
-        >
-          📸 Live Camera Feed
-        </h3>
-        <p
-          style={{
-            color: "#cbd5e1",
-            margin: "0",
-            fontSize: "0.95rem",
-          }}
-        >
-          Position yourself in the frame and capture your emotion
-        </p>
+        <h3 style={headingStyle}>📸 Live Camera Feed</h3>
+        <p style={subTextStyle}>Position yourself in the frame and capture your emotion</p>
       </div>
 
-      {/* video + overlay container */}
-      <div
-        style={{
-          position: "relative",
-          width: "100%",
-          maxWidth: 640,
-          margin: "0 auto",
-        }}
-      >
+      <div style={{ position: "relative", width: "100%", maxWidth: 640, margin: "0 auto" }}>
         <Webcam
           audio={false}
           ref={webcamRef}
           screenshotFormat="image/jpeg"
-          videoConstraints={{
-            width: 640,
-            height: 480,
-            facingMode: "user",
-          }}
+          videoConstraints={{ width: 640, height: 480, facingMode: "user" }}
           style={{ ...webcamStyle, width: "100%", display: "block" }}
         />
-
-        {/* canvas overlay */}
         <canvas
           ref={canvasRef}
           style={{
@@ -1620,37 +1650,12 @@ useEffect(() => {
         />
       </div>
 
-      {/* Emotion chip */}
       {emotion && (
-        <div
-          style={{
-            marginTop: 12,
-            display: "inline-block",
-            padding: "8px 12px",
-            borderRadius: 20,
-            background: "linear-gradient(45deg, #00ccff, #ff6f61)",
-            color: "#fff",
-            fontWeight: 600,
-          }}
-        >
-          Detected Emotion: {emotion}
-        </div>
+        <div style={emotionChipStyle}>Detected Emotion: {emotion}</div>
       )}
 
-      <button
-        onClick={capture}
-        disabled={isCapturing}
-        style={{
-          ...buttonStyle,
-          opacity: isCapturing ? 0.7 : 1,
-          transform: isCapturing ? "scale(0.95)" : "scale(1)",
-        }}
-      >
-        <i
-          className={`fas ${
-            isCapturing ? "fa-spinner fa-spin" : "fa-camera"
-          }`}
-        ></i>
+      <button onClick={capture} disabled={isCapturing} style={buttonStyle}>
+        <i className={`fas ${isCapturing ? "fa-spinner fa-spin" : "fa-camera"}`}></i>
         {isCapturing ? "Capturing..." : "Capture Photo"}
       </button>
     </div>
