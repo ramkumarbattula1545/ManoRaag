@@ -525,7 +525,26 @@ function Moodify({ darkMode }) {
                 )}
                 {method === "webcam" && (
                   <div className="webcam-section">
-                    <WebcamCapture enabled={true} onCaptureDataUrl={setImage} />
+                    
+                    <WebcamCapture
+                      enabled={true}
+                      onCaptureDataUrl={(img, detectedEmotion, detectedSongs) => {
+                       if (img) setImage(img); // only for manual capture
+                       if (detectedEmotion) setEmotion(detectedEmotion);
+                       if (detectedSongs && detectedSongs.length > 0) {
+                        setSongs(detectedSongs);
+
+      // Extract unique filters like in fetchSongs()
+                        const langs = [...new Set(detectedSongs.map((s) => s.language))];
+                        const arts = [...new Set(detectedSongs.map((s) => s.artist))];
+                        setLanguages(langs);
+                        setArtists(arts);
+                        setLangFilter(langs);
+                        setArtistFilter(arts);
+                      }
+                    }}
+                  />
+
                   </div>
                 )}
               </div>
@@ -615,3 +634,4 @@ function Moodify({ darkMode }) {
 }
 
 export default Moodify;
+
