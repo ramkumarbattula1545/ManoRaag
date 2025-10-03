@@ -1,4 +1,4 @@
-                                                                                                      _**MANO RAAG**_
+**MANO RAAG**                                                                                                 
 
 **🎵 Development of an AI-Based Emotion-Aware Music Recommender System**
 
@@ -208,4 +208,5 @@ Improved communication & presentation skills through internship sessions
     **Developer LinkedIn:** www.linkedin.com/in/ram-kumar-battula-b7305629a 
     **Developer Github:** https://github.com/ramkumarbattula1545
 👨‍🏫 **REVATHI VENUGARI, PRADYUMNA V – Mentor & Guide**
+
 
